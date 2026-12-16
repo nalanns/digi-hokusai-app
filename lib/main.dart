@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart';
 
 const backendUrl = 'http://192.168.1.104:8000';
+const cloudUrl = 'http://74.152.66.222:8000';
 const appTitle = 'Digi Hokusai';
 const artistLabel = 'HOKUSAI';
 
@@ -57,6 +58,8 @@ class _HomePageState extends State<HomePage> {
   bool _listening = false;
   bool _sending = false;
   bool _painting = false;
+  bool _colorizing = false;
+  String? _resolution;
   String? _localeId;
   Uint8List? _image;
 
@@ -169,6 +172,35 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<http.Response> _upload(String path, Uint8List image) async {
+    final request = http.MultipartRequest('POST', Uri.parse('$cloudUrl$path'))
+      ..files.add(http.MultipartFile.fromBytes('image', image, filename: 'image.png'));
+    final response = await http.Response.fromStream(await request.send());
+    if (response.statusCode != 200) {
+      throw Exception('${response.statusCode} ${response.reasonPhrase}');
+    }
+    return response;
+  }
+
+  Future<void> _colorize() async {
+    final image = _image;
+    if (image == null || _colorizing) return;
+    _update(() => _colorizing = true);
+
+    try {
+      final resolution = jsonDecode((await _upload('/get/resolution', image)).body) as Map<String, dynamic>;
+      final grayscale = await _upload('/convert/grayscale', image);
+      _update(() {
+        _resolution = '${resolution['width']} × ${resolution['height']}';
+        _image = grayscale.bodyBytes;
+      });
+    } catch (error) {
+      _showError(error);
+    } finally {
+      _update(() => _colorizing = false);
+    }
+  }
+
   Future<void> _paint() async {
     final prompt = _promptController.text.trim();
     if (prompt.isEmpty || _painting) return;
@@ -177,7 +209,10 @@ class _HomePageState extends State<HomePage> {
 
     try {
       final data = await _post('/api/generate', {'prompt': prompt});
-      _update(() => _image = base64Decode(data['image'] as String));
+      _update(() {
+        _image = base64Decode(data['image'] as String);
+        _resolution = null;
+      });
     } catch (error) {
       _showError(error);
     } finally {
@@ -213,6 +248,13 @@ class _HomePageState extends State<HomePage> {
                         _imageBox(imageHeight),
                         const SizedBox(height: 10),
                         _promptBox(),
+                        const SizedBox(height: 8),
+                        _colorizeButton(),
+                        if (_resolution != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text('Resolution: $_resolution', style: const TextStyle(color: _textColor)),
+                          ),
                         const SizedBox(height: 8),
                         _sectionTitle('Chat Studio'),
                         Expanded(child: _chatBox()),
@@ -261,7 +303,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _imageBox(double height) {
     Widget content;
-    if (_painting) {
+    if (_painting || _colorizing) {
       content = const CircularProgressIndicator(color: _accentColor);
     } else if (_image != null) {
       content = ClipRRect(
@@ -303,6 +345,17 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.brush, color: _accentColor),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _colorizeButton() {
+    return SizedBox(
+      width: double.infinity,
+      child: FilledButton(
+        onPressed: _image == null || _colorizing ? null : _colorize,
+        style: FilledButton.styleFrom(backgroundColor: _boxColor, foregroundColor: _textColor),
+        child: Text(_colorizing ? 'Colorizing...' : 'colorize'),
       ),
     );
   }
